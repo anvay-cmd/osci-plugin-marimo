@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# `plugins bash marimo <subcommand>` dispatcher.
+#
+# Plane-tool calls this via POST /plugins/marimo/bash with args verbatim.
+# Subcommands wrap marimo's own CLI (out of the plugin's bundled venv) plus
+# a few orchestration helpers.
+
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+VENV_MARIMO="$PLUGIN_DIR/data/venv/bin/marimo"
+
+ensure_venv() {
+  if [[ ! -x "$VENV_MARIMO" ]]; then
+    "$PLUGIN_DIR/bin/ensure-venv"
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  info)
+    ensure_venv
+    echo "venv      : $PLUGIN_DIR/data/venv"
+    echo "marimo bin: $VENV_MARIMO"
+    echo "version   : $("$VENV_MARIMO" --version 2>&1)"
+    echo "python    : $("$PLUGIN_DIR/data/venv/bin/python" --version 2>&1)"
+    echo
+    echo "Server status: \"\$PLANE_TOOL_BIN\" plugins status marimo"
+    ;;
+  version)
+    ensure_venv
+    "$VENV_MARIMO" --version
+    ;;
+  run)
+    ensure_venv
+    if [[ $# -lt 1 ]]; then
+      echo "Usage: plugins bash marimo run <notebook.py>" >&2
+      exit 2
+    fi
+    "$VENV_MARIMO" run --headless "$@"
+    ;;
+  export)
+    ensure_venv
+    if [[ $# -lt 2 ]]; then
+      echo "Usage: plugins bash marimo export <format> <notebook.py>" >&2
+      echo "  format: html | html-wasm | ipynb | md" >&2
+      exit 2
+    fi
+    "$VENV_MARIMO" export "$@"
+    ;;
+  new)
+    "$PLUGIN_DIR/bin/marimo-new" "$@"
+    ;;
+  list)
+    "$PLUGIN_DIR/bin/marimo-list" "$@"
+    ;;
+  help|--help|-h|"")
+    cat <<'EOF'
+plugins bash marimo <subcommand> [args]
+
+Subcommands:
+  info                          Show venv + marimo version + python
+  version                       Print marimo version
+  run <notebook.py>             Run notebook headless, print outputs
+  export <fmt> <notebook.py>    Export to html | html-wasm | ipynb | md
+  new <name> [dir]              Create a new notebook
+  list [dir]                    List notebooks under dir (default $KIMI_WORK_DIR)
+  help                          This message
+
+Examples:
+  plugins bash marimo info
+  plugins bash marimo run analysis.py
+  plugins bash marimo export html-wasm analysis.py
+EOF
+    ;;
+  *)
+    echo "[marimo] unknown subcommand: $cmd" >&2
+    echo "Run: plugins bash marimo help" >&2
+    exit 2
+    ;;
+esac

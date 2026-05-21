@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Create a new marimo notebook.
+#
+# Usage:  marimo-new [name]            (drops into $KIMI_WORK_DIR or $PWD)
+#         marimo-new name /target/dir  (drops into the given dir)
+#
+# Prefers `marimo new` if installed; falls back to a hand-written template
+# so agents can create notebooks even before the user has marimo on PATH.
+
+set -euo pipefail
+
+NAME="${1:-untitled}"
+TARGET_DIR="${2:-${KIMI_WORK_DIR:-$PWD}}"
+TARGET_FILE="${TARGET_DIR%/}/${NAME%.py}.py"
+
+mkdir -p "$TARGET_DIR"
+
+if [[ -e "$TARGET_FILE" ]]; then
+  echo "[marimo-new] already exists: $TARGET_FILE" >&2
+  exit 1
+fi
+
+if command -v marimo &> /dev/null; then
+  marimo new "$TARGET_FILE" >/dev/null 2>&1 || cat > "$TARGET_FILE" <<'PYEOF'
+import marimo
+
+__generated_with = "0.0.0"
+app = marimo.App()
+
+
+@app.cell
+def __():
+    import marimo as mo
+    return (mo,)
+
+
+@app.cell
+def __(mo):
+    mo.md("""# New Notebook\n\nEdit me in marimo.""")
+    return ()
+
+
+if __name__ == "__main__":
+    app.run()
+PYEOF
+else
+  cat > "$TARGET_FILE" <<'PYEOF'
+import marimo
+
+__generated_with = "0.0.0"
+app = marimo.App()
+
+
+@app.cell
+def __():
+    import marimo as mo
+    return (mo,)
+
+
+@app.cell
+def __(mo):
+    mo.md("""# New Notebook\n\nEdit me in marimo.""")
+    return ()
+
+
+if __name__ == "__main__":
+    app.run()
+PYEOF
+fi
+
+echo "$TARGET_FILE"

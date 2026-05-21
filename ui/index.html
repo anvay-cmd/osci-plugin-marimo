@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Marimo — OpenScientist plugin</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/_plugin-runtime/theme.css">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      background: hsl(var(--background));
+      color: hsl(var(--foreground));
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+    }
+
+    .toolbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-bottom: 1px solid hsl(var(--border));
+      background: hsl(var(--card));
+    }
+    .toolbar .label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: hsl(var(--muted-foreground));
+    }
+    .toolbar .meta {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      color: hsl(var(--muted-foreground));
+    }
+    .toolbar .spacer { flex: 1; }
+    .toolbar button {
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid hsl(var(--border));
+      border-radius: 4px;
+      background: transparent;
+      color: hsl(var(--foreground));
+      cursor: pointer;
+    }
+    .toolbar button.primary {
+      border-color: hsl(var(--primary));
+      background: hsl(var(--primary));
+      color: hsl(var(--primary-foreground));
+    }
+    .toolbar button:hover { opacity: 0.85; }
+
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 1px;
+      background: hsl(var(--muted-foreground) / 0.6);
+      vertical-align: middle;
+    }
+    .dot.ok      { background: hsl(142 71% 45%); }
+    .dot.err     { background: hsl(var(--destructive)); }
+    .dot.pending { background: hsl(var(--primary)); animation: blink 1s ease-in-out infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+    .frame-wrap {
+      flex: 1 1 auto;
+      position: relative;
+      overflow: hidden;
+      background: hsl(var(--background));
+    }
+    iframe.inner {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: hsl(var(--background));
+    }
+
+    .center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      color: hsl(var(--muted-foreground));
+    }
+    .center.err     { color: hsl(var(--destructive)); }
+    .center .title  { font-size: 14px; font-weight: 600; color: hsl(var(--foreground)); }
+    .center .body   { font-size: 12px; max-width: 560px; line-height: 1.6; }
+    .center pre {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      padding: 10px 14px;
+      background: hsl(var(--card));
+      border: 1px solid hsl(var(--border));
+      border-radius: 6px;
+      text-align: left;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span id="status-dot" class="dot pending"></span>
+    <span class="label">Marimo</span>
+    <span id="status-meta" class="meta">starting…</span>
+    <span class="spacer"></span>
+    <button id="btn-refresh">Refresh</button>
+    <button id="btn-open" class="primary">Open in new tab</button>
+  </div>
+
+  <div class="frame-wrap">
+    <iframe id="inner" class="inner" style="display:none" title="Marimo notebook"></iframe>
+    <div id="loading" class="center">
+      <div class="title">Spawning marimo…</div>
+      <div class="body">First launch can take 10–20s while Python imports settle. Subsequent activations are instant.</div>
+    </div>
+  </div>
+
+<script>
+  const os = window.acquireOSApi();
+  let CURRENT_URL = null;
+  let MARIMO_PORT = null;
+
+  // ─── Theme mirror ───────────────────────────────────────────────────────
+  function applyTheme(payload) {
+    const mode = payload && payload.mode;
+    document.documentElement.classList.toggle("dark", mode === "dark");
+    const font = payload && payload.font;
+    if (font && font.body) document.body.style.fontFamily = font.body;
+  }
+  os.theme.get().then(applyTheme).catch(() => applyTheme({ mode: "light" }));
+  os.theme.subscribe(applyTheme);
+
+  // ─── Bootstrap ──────────────────────────────────────────────────────────
+  function showLoading(title, body) {
+    const el = document.getElementById("loading");
+    el.style.display = "flex";
+    el.classList.remove("err");
+    el.innerHTML =
+      '<div class="title">' + escapeHtml(title) + '</div>' +
+      '<div class="body">' + body + '</div>';
+    document.getElementById("inner").style.display = "none";
+  }
+
+  function showError(title, message, hint) {
+    const el = document.getElementById("loading");
+    el.style.display = "flex";
+    el.classList.add("err");
+    el.innerHTML =
+      '<div class="title">' + escapeHtml(title) + '</div>' +
+      '<div class="body">' + escapeHtml(message) + '</div>' +
+      (hint ? '<pre>' + escapeHtml(hint) + '</pre>' : '');
+    document.getElementById("inner").style.display = "none";
+    document.getElementById("status-dot").classList.remove("pending", "ok");
+    document.getElementById("status-dot").classList.add("err");
+  }
+
+  function showFrame(url) {
+    CURRENT_URL = url;
+    const inner = document.getElementById("inner");
+    inner.src = url;
+    inner.style.display = "block";
+    document.getElementById("loading").style.display = "none";
+    document.getElementById("status-dot").classList.remove("pending", "err");
+    document.getElementById("status-dot").classList.add("ok");
+    document.getElementById("status-meta").textContent =
+      "running @ " + new URL(url).host;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  async function init() {
+    showLoading("Spawning marimo…",
+      "First launch can take 60-90s on first ever activation (one-time venv install). Subsequent activations are instant.");
+
+    try {
+      const info = await os.plugin.info();
+      if (info.status !== "running" || !info.port) {
+        showError(
+          "Marimo server not running",
+          "plane-server reports status: " + (info.status || "unknown") +
+          ". The plugin's bin/start-server bootstrap may have failed — check ~/.openscientist/plugins/marimo/runtime/stderr.log",
+          "Hint: the plugin bundles marimo via its own venv on first activation."
+        );
+        document.getElementById("status-meta").textContent = info.status || "stopped";
+        return;
+      }
+
+      MARIMO_PORT = info.port;
+      // Embed marimo's UI directly via its actual port — bypasses our
+      // HTTP-only proxy and lets marimo's WebSockets connect natively.
+      showFrame("http://127.0.0.1:" + info.port + "/");
+    } catch (e) {
+      showError("Bridge error", e.message || String(e), null);
+    }
+  }
+
+  document.getElementById("btn-refresh").addEventListener("click", () => init());
+  document.getElementById("btn-open").addEventListener("click", () => {
+    if (!CURRENT_URL) return;
+    window.open(CURRENT_URL, "_blank", "noopener,noreferrer");
+  });
+
+  // ─── Listen for iframe commands from the host ──────────────────────────
+  // CLI: `plane-tool plugins iframe bash marimo show /path/notebook.py`
+  //      → plane-server stamps plugins.json
+  //      → PlaneTab posts {method:"plugin.iframe-command", params:{command, args}}
+  //      → this handler navigates the inner iframe accordingly.
+
+  function applyIframeCommand(cmd, args) {
+    if (!MARIMO_PORT) return;
+    const baseRoot = "http://127.0.0.1:" + MARIMO_PORT + "/";
+    if (cmd === "show" && args[0]) {
+      // marimo accepts ?file=… on its home/edit URL to open a specific notebook.
+      const u = baseRoot + "?file=" + encodeURIComponent(args[0]);
+      showFrame(u);
+      document.getElementById("status-meta").textContent =
+        "showing " + args[0].split("/").slice(-1)[0];
+    } else if (cmd === "home") {
+      showFrame(baseRoot);
+    } else if (cmd === "refresh") {
+      const inner = document.getElementById("inner");
+      if (inner.src) inner.src = inner.src;
+    }
+  }
+
+  os.events.on("iframe-command", (params) => {
+    if (!params || !params.command) return;
+    applyIframeCommand(params.command, params.args || []);
+  });
+
+  init();
+</script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Idempotent venv bootstrap for the marimo plugin.
+#
+# Creates `data/venv/` and installs marimo into it on first run; no-op on
+# subsequent runs. Priority for source resolution:
+#   1. $MARIMO_SOURCE env var, if it points at a marimo source tree
+#   2. ~/Development/marimo, if it looks like a marimo source tree
+#   3. PyPI (pip install marimo)
+#
+# This is what makes the plugin self-contained — we never assume `marimo`
+# lives on the user's PATH.
+
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+VENV_DIR="$PLUGIN_DIR/data/venv"
+VENV_MARIMO="$VENV_DIR/bin/marimo"
+
+# Already installed → nothing to do.
+if [[ -x "$VENV_MARIMO" ]]; then
+  exit 0
+fi
+
+PY=$(command -v python3 || command -v python || true)
+if [[ -z "$PY" ]]; then
+  echo "[marimo] no python3 on PATH — install Python 3.10+ and retry" >&2
+  exit 127
+fi
+
+# Heuristic: a directory is a marimo source tree if it has a pyproject.toml
+# whose [project] table declares name = "marimo".
+is_marimo_source() {
+  local d="$1"
+  [[ -n "$d" && -d "$d" && -f "$d/pyproject.toml" ]] || return 1
+  grep -qE '^[[:space:]]*name[[:space:]]*=[[:space:]]*"marimo"' "$d/pyproject.toml" 2>/dev/null
+}
+
+SOURCE=""
+if [[ -n "${MARIMO_SOURCE:-}" ]] && is_marimo_source "$MARIMO_SOURCE"; then
+  SOURCE="$MARIMO_SOURCE"
+elif is_marimo_source "$HOME/Development/marimo"; then
+  SOURCE="$HOME/Development/marimo"
+fi
+
+mkdir -p "$(dirname "$VENV_DIR")"
+
+echo "[marimo] creating venv at $VENV_DIR (one-time, ~60-90s)..." >&2
+"$PY" -m venv "$VENV_DIR" >&2
+
+VENV_PIP="$VENV_DIR/bin/pip"
+"$VENV_PIP" install --quiet --upgrade pip wheel >&2
+
+if [[ -n "$SOURCE" ]]; then
+  echo "[marimo] installing editable from $SOURCE" >&2
+  "$VENV_PIP" install --quiet -e "$SOURCE" >&2
+else
+  echo "[marimo] installing marimo from PyPI..." >&2
+  "$VENV_PIP" install --quiet marimo >&2
+fi
+
+if [[ ! -x "$VENV_MARIMO" ]]; then
+  echo "[marimo] install completed but $VENV_MARIMO is missing" >&2
+  exit 1
+fi
+
+echo "[marimo] venv ready: $("$VENV_MARIMO" --version 2>&1)" >&2
